@@ -32,10 +32,10 @@ def ready(tmp_path, monkeypatch):
     return obj
 
 
-def test_post_get_round_trip_survives_new_reader_and_never_reexecutes_aws(tmp_path, monkeypatch):
+def test_post_get_round_trip_survives_new_reader_and_never_reexecutes_aws(tmp_path, monkeypatch, api_headers):
     obj = ready(tmp_path, monkeypatch)
     try:
-        with TestClient(api.app) as client:
+        with TestClient(api.app, headers=api_headers) as client:
             created_cost = client.post("/cost-analysis", json={"top_n": 2}).json()
             assert len(created_cost["top_services"]) == 2
             assert "details" not in created_cost
@@ -123,10 +123,10 @@ def test_no_cost_advantage_preserves_actual_compared_numbers(tmp_path):
     assert result["alternative_outcomes"][0]["estimated_alternative_monthly_cost_usd"] == "150"
 
 
-def test_invalid_database_lookup_ids_are_safe_and_missing_http_ids_are_404(tmp_path, monkeypatch):
+def test_invalid_database_lookup_ids_are_safe_and_missing_http_ids_are_404(tmp_path, monkeypatch, api_headers):
     ready(tmp_path, monkeypatch)
     try:
-        with TestClient(api.app) as client:
+        with TestClient(api.app, headers=api_headers) as client:
             assert client.get("/cost-analysis/missing").status_code == 404
             assert client.get("/recommendations/missing").status_code == 404
     finally:

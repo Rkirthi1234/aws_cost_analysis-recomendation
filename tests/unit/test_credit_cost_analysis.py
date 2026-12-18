@@ -93,12 +93,12 @@ def test_incomplete_credit_queries_are_not_saved_as_complete_reports(tmp_path, b
     assert not (tmp_path/"costs.sqlite3").exists()
 
 
-def test_post_get_and_recommendation_handoff_keep_same_credit_breakdown(tmp_path):
+def test_post_get_and_recommendation_handoff_keep_same_credit_breakdown(tmp_path, api_headers):
     flow, ce = make(tmp_path)
     app.dependency_overrides[get_cost_workflow] = lambda: flow
     app.dependency_overrides[get_saved_reports] = lambda: SavedReportReader(flow.store, flow.registry, now_fn=lambda: NOW)
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers=api_headers) as client:
             response = client.post("/cost-analysis", json={"top_n": 1})
             assert response.status_code == 200, response.text
             body = response.json()

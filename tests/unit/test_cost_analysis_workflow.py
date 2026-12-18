@@ -191,11 +191,11 @@ def test_store_is_bounded(tmp_path):
     with pytest.raises(WorkflowError): store.load("one", "scope", NOW.timestamp())
 
 
-def test_two_http_calls_use_real_workflow_with_fake_aws_and_persistent_snapshot(tmp_path):
+def test_two_http_calls_use_real_workflow_with_fake_aws_and_persistent_snapshot(tmp_path, api_headers):
     obj = workflow(tmp_path)
     app.dependency_overrides[get_cost_workflow] = lambda: obj
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers=api_headers) as client:
             first = client.post("/cost-analysis", json={"start_date": "2026-11-01", "end_date": "2026-11-13", "top_n": 3})
             assert first.status_code == 200, first.text
             second = client.post("/recommendations", json={"analysis_id": first.json()["analysis_id"], "service": "Amazon EC2", "regions": ["us-east-1"]})
@@ -209,7 +209,7 @@ def test_two_http_calls_use_real_workflow_with_fake_aws_and_persistent_snapshot(
         app.dependency_overrides.clear()
 
 
-def test_top_five_response_does_not_leak_all_twelve_services(tmp_path):
+def test_top_five_response_does_not_leak_all_twelve_services(tmp_path, api_headers):
     source = Mock()
     costs = {f"Service {i:02}": Decimal(i) for i in range(12)}
     source.service_costs.return_value = {"costs": costs, "units": {k: ["USD"] for k in costs},
@@ -217,7 +217,7 @@ def test_top_five_response_does_not_leak_all_twelve_services(tmp_path):
     obj = workflow(tmp_path, source)
     app.dependency_overrides[get_cost_workflow] = lambda: obj
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers=api_headers) as client:
             response = client.post("/cost-analysis", json={"top_n": 5})
         assert response.status_code == 200
         body = response.json()

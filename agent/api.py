@@ -7,10 +7,16 @@ Open http://127.0.0.1:8000/docs. Uses AWS_PROFILE and agent/config.yaml.
 import json
 import logging
 import os
+from collections import deque
 from datetime import date
+from math import ceil
+from secrets import compare_digest
+from threading import Lock
+from time import monotonic
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agent.services.alternatives_catalog import AlternativesCatalog
@@ -22,6 +28,46 @@ from agent.services.session_manager import SessionManager
 from agent.tools.alternatives_tools import _dump, is_alternatives_enabled
 
 logger = logging.getLogger(__name__)
+MAX_ANALYSIS_DAYS = 93
+AWS_REQUEST_LIMIT = 10
+AWS_REQUEST_WINDOW_SECONDS = 60
+
+_api_key = APIKeyHeader(name="X-API-Key", auto_error=False)
+_recent_aws_requests: deque[float] = deque()
+_aws_request_lock = Lock()
+
+
+def require_api_key(provided: Annotated[str | None, Depends(_api_key)]) -> None:
+    expected = os.environ.get("COST_ANALYZER_API_KEY", "")
+    if not expected.strip():
+        raise HTTPException(status_code=503, detail="Set COST_ANALYZER_API_KEY on the server.")
+    if provided is None or not compare_digest(provided.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="A valid X-API-Key is required.",
+                            headers={"WWW-Authenticate": "APIKey"})
+
+
+def limit_aws_requests(_: Annotated[None, Depends(require_api_key)]) -> None:
+    with _aws_request_lock:
+        now = monotonic()
+        while _recent_aws_requests and now - _recent_aws_requests[0] >= AWS_REQUEST_WINDOW_SECONDS:
+            _recent_aws_requests.popleft()
+        if len(_recent_aws_requests) >= AWS_REQUEST_LIMIT:
+            retry_after = ceil(AWS_REQUEST_WINDOW_SECONDS - (now - _recent_aws_requests[0]))
+            raise HTTPException(status_code=429, detail="AWS request limit reached.",
+                                headers={"Retry-After": str(retry_after)})
+        _recent_aws_requests.append(now)
+
+
+def validate_period(start: date | None, end: date | None) -> None:
+    if start is None and end is None:
+        return
+    if start is None or end is None:
+        raise ValueError("Provide both dates or neither.")
+    days = (end - start).days
+    if days <= 0:
+        raise ValueError("end_date must be after start_date (exclusive end).")
+    if days > MAX_ANALYSIS_DAYS:
+        raise ValueError(f"Date range must be {MAX_ANALYSIS_DAYS} days or fewer.")
 
 app = FastAPI(
     title="AWS Cost and Alternative Service Recommendations",
@@ -30,7 +76,7 @@ app = FastAPI(
         {"name": "Main workflow", "description": "Check health, create and view cost analysis, then create and view recommendations."},
         {"name": "Supported alternatives", "description": "Optional list of configured candidate mappings."},
     ],
-    description=("Use Try it out to read your AWS cost and workload data. "
+    description=("Use Authorize to enter your API key, then use Try it out. "
                  "First POST /cost-analysis with dates, then POST /recommendations with its analysis_id. "
                  "Use the GET routes to retrieve saved results without running AWS analysis again. "
                  "Reports are concise by default; include_details=true shows technical evidence. "
@@ -55,10 +101,7 @@ class ThresholdRequest(WorkloadRequest):
 
     @model_validator(mode="after")
     def check_period(self):
-        if (self.start_date is None) != (self.end_date is None):
-            raise ValueError("Provide both dates or neither.")
-        if self.start_date is not None and self.end_date <= self.start_date:
-            raise ValueError("end_date must be after start_date (exclusive end).")
+        validate_period(self.start_date, self.end_date)
         return self
 
 
@@ -71,10 +114,7 @@ class CostAnalysisRequest(BaseModel):
 
     @model_validator(mode="after")
     def check_period(self):
-        if (self.start_date is None) != (self.end_date is None):
-            raise ValueError("Provide both dates or neither.")
-        if self.start_date is not None and self.end_date <= self.start_date:
-            raise ValueError("end_date must be after start_date (exclusive end).")
+        validate_period(self.start_date, self.end_date)
         return self
 
 
@@ -162,19 +202,19 @@ def health():
     return {"status": "ok", "aws_access_checked": False, "aws_resources_changed": False}
 
 
-@app.post("/cost-analysis", tags=["Main workflow"], summary="2. Create cost analysis")
+@app.post("/cost-analysis", dependencies=[Depends(limit_aws_requests)], tags=["Main workflow"], summary="2. Create cost analysis")
 def cost_analysis(request: CostAnalysisRequest, workflow: Workflow, include_details: DetailFlag = False):
     """Rank actual costs before credits; show credits and net costs separately and save the report."""
     return _respond(workflow.analyze, request, renderer=lambda r: cost_view(r, include_details))
 
 
-@app.get("/cost-analysis/{analysis_id}", tags=["Main workflow"], summary="3. View saved cost analysis")
+@app.get("/cost-analysis/{analysis_id}", dependencies=[Depends(require_api_key)], tags=["Main workflow"], summary="3. View saved cost analysis")
 def saved_cost_analysis(analysis_id: str, saved: SavedReports, include_details: DetailFlag = False):
     """Retrieve a saved cost report. No AWS sessions, API calls or cost refresh are performed."""
     return _respond(saved.analysis, analysis_id=analysis_id, renderer=lambda r: cost_view(r, include_details))
 
 
-@app.post("/recommendations", tags=["Main workflow"], summary="4. Create recommendations")
+@app.post("/recommendations", dependencies=[Depends(limit_aws_requests)], tags=["Main workflow"], summary="4. Create recommendations")
 def recommendations(request: RecommendationRequest, workflow: Workflow, include_details: DetailFlag = False):
     """Save validated recommendations or clearly labelled provisional suggestions from available live facts. Unverified savings are never claimed."""
     if not is_alternatives_enabled(workflow.engine.config):
@@ -182,7 +222,7 @@ def recommendations(request: RecommendationRequest, workflow: Workflow, include_
     return _respond(workflow.recommend, request, renderer=lambda r: recommendation_view(r, include_details))
 
 
-@app.get("/recommendations/{recommendation_id}", tags=["Main workflow"], summary="5. View saved recommendations")
+@app.get("/recommendations/{recommendation_id}", dependencies=[Depends(require_api_key)], tags=["Main workflow"], summary="5. View saved recommendations")
 def saved_recommendation(recommendation_id: str, saved: SavedReports, include_details: DetailFlag = False):
     """Retrieve the saved recommendation, without reevaluating AWS resources or pricing."""
     return _respond(saved.recommendation, recommendation_id=recommendation_id, renderer=lambda r: recommendation_view(r, include_details))
@@ -195,13 +235,13 @@ def list_alternatives():
                              for e in AlternativesCatalog.load().approved_entries()]}
 
 
-@app.post("/threshold-recommendations", include_in_schema=False)
+@app.post("/threshold-recommendations", dependencies=[Depends(limit_aws_requests)], include_in_schema=False)
 def threshold_recommendations(request: ThresholdRequest, service: Service):
     """Check live AWS service spending; evaluate alternatives only when thresholds are crossed."""
     return _respond(service.run, request)
 
 
-@app.post("/alternatives/evaluate", include_in_schema=False)
+@app.post("/alternatives/evaluate", dependencies=[Depends(limit_aws_requests)], include_in_schema=False)
 def evaluate_alternative(request: AlternativeRequest, service: Service):
     """Inspect live workload evidence for an alternative without requiring a threshold breach."""
     return _respond(service.evaluate, request)

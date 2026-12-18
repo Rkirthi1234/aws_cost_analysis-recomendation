@@ -276,10 +276,20 @@ From the project root in PowerShell:
 git pull --ff-only origin recomendation-added
 .\.venv\Scripts\python.exe -m pip install fastapi uvicorn
 $env:AWS_PROFILE = "cost-analyzer"
+$env:COST_ANALYZER_API_KEY = (.\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))")
+$env:COST_ANALYZER_API_KEY | Set-Clipboard
 .\.venv\Scripts\python.exe -m uvicorn agent.api:app --host 127.0.0.1 --port 8000
 ```
 
 Leave that terminal running. Open **http://127.0.0.1:8000/docs** in your browser.
+Click **Authorize** in Swagger and paste the key from your clipboard.
+HTTP clients send the key in the `X-API-Key` header. Keep it private.
+
+The API requires a key to create or read reports and run direct AWS evaluations.
+It allows 10 AWS-capable POST requests per rolling minute per server process and
+a maximum of 93 days per explicit cost query. Use one worker for local testing.
+Multi-worker limits and per-user authorization require shared infrastructure.
+
 Expand an endpoint, click **Try it out**, edit the request body and click **Execute**.
 
 | Order | Endpoint | Purpose |

@@ -8,12 +8,12 @@ from agent.api import app, get_service
 
 
 @pytest.fixture
-def api():
+def api(api_headers):
     service = Mock()
     service.run.return_value = {"status": "evaluated", "recommendations": 0, "aws_resources_changed": False}
     service.evaluate.return_value = {"status": "evaluated", "reports": [{"status": "needs_information"}], "aws_resources_changed": False}
     app.dependency_overrides[get_service] = lambda: service
-    with TestClient(app) as client:
+    with TestClient(app, headers=api_headers) as client:
         yield client, service
     app.dependency_overrides.clear()
 

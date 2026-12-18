@@ -116,14 +116,14 @@ def test_partial_update_preserves_older_fact_observation_date():
     assert p["application"]["event_driven"] is True
 
 
-def test_saved_get_does_not_reinspect_and_simple_answers_api_round_trip(tmp_path):
+def test_saved_get_does_not_reinspect_and_simple_answers_api_round_trip(tmp_path, api_headers):
     wf, live = connected(tmp_path)
     aid = wf.analyze()["analysis_id"]
     api.app.dependency_overrides[api.get_cost_workflow] = lambda: wf
     from agent.services.cost_analysis_workflow import SavedReportReader
     api.app.dependency_overrides[api.get_saved_reports] = lambda: SavedReportReader(wf.store, wf.registry, lambda: NOW)
     try:
-        with TestClient(api.app) as client:
+        with TestClient(api.app, headers=api_headers) as client:
             first = client.post("/recommendations", json={"analysis_id": aid, "service": "ec2"})
             assert first.status_code == 200
             assert first.json()["status"] == "candidates_for_assessment"
